@@ -79,6 +79,11 @@ class WebpConverterTest {
             "test.Reader", new Class<?>[] {javax.imageio.stream.ImageInputStream.class}, null,
             false, null, null, null, null, false, null, null, null, null) {
             @Override
+            public String getDescription(java.util.Locale locale) {
+                return "test spi";
+            }
+
+            @Override
             public boolean canDecodeInput(Object source) {
                 throw new AssertionError("canDecodeInput must not be invoked");
             }
