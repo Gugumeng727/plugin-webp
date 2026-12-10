@@ -1,0 +1,400 @@
+package io.github.gugumeng727.webp;
+
+import com.drew.imaging.ImageMetadataReader;
+import com.drew.metadata.Metadata;
+import com.drew.metadata.exif.ExifIFD0Directory;
+import com.luciad.imageio.webp.CompressionType;
+import com.luciad.imageio.webp.WebPImageWriterSpi;
+import com.luciad.imageio.webp.WebPWriteParam;
+import java.awt.AlphaComposite;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.util.Iterator;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.Set;
+import javax.imageio.IIOImage;
+import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
+import javax.imageio.ImageWriteParam;
+import javax.imageio.ImageWriter;
+import javax.imageio.stream.ImageInputStream;
+import javax.imageio.stream.ImageOutputStream;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.http.MediaType;
+
+/**
+ * 将常见格式的图片转换为 WebP。
+ */
+public class WebpConverter {
+
+    private static final Logger log = LoggerFactory.getLogger(WebpConverter.class);
+
+    public static final MediaType WEBP_MEDIA_TYPE = MediaType.parseMediaType("image/webp");
+
+    /**
+     * Halo 附件名最大字节数。
+     */
+    private static final int MAX_FILENAME_BYTES = 250;
+
+    /**
+     * 防止解压炸弹，超过该像素数的图片不做处理。
+     */
+    private static final long MAX_PIXELS = 50_000_000L;
+
+    private static final Set<String> SUPPORTED_CONTENT_TYPES = Set.of(
+        "image/jpeg",
+        "image/jpg",
+        "image/pjpeg",
+        "image/png",
+        "image/gif",
+        "image/bmp",
+        "image/x-ms-bmp",
+        "image/tiff"
+    );
+
+    private static final Set<String> SUPPORTED_EXTENSIONS = Set.of(
+        "jpg", "jpeg", "jpe", "png", "gif", "bmp", "dib", "tif", "tiff"
+    );
+
+    /**
+     * 根据文件名和 Content-Type 粗略判断是否可能是需要转换的图片，用于避免缓冲非图片文件。
+     */
+    public static boolean isMaybeImage(String filename, MediaType mediaType) {
+        if (mediaType != null) {
+            var value = mediaType.getType().toLowerCase(Locale.ROOT)
+                + "/" + mediaType.getSubtype().toLowerCase(Locale.ROOT);
+            if (SUPPORTED_CONTENT_TYPES.contains(value)) {
+                return true;
+            }
+            // image/svg+xml、image/avif、image/heic 等暂不支持
+            if ("image".equalsIgnoreCase(mediaType.getType())) {
+                return false;
+            }
+        }
+        var extension = extensionOf(filename);
+        return extension != null && SUPPORTED_EXTENSIONS.contains(extension);
+    }
+
+    /**
+     * 尝试转换为 WebP。返回 empty 表示不处理，继续使用原文件。
+     */
+    public Optional<ConvertedImage> convert(byte[] bytes, String filename, WebpSetting setting) {
+        if (bytes == null || bytes.length == 0) {
+            log.debug("Skip [{}]: empty content.", filename);
+            return Optional.empty();
+        }
+        var format = sniff(bytes);
+        if (format == null) {
+            log.debug("Skip [{}]: unsupported image format (magic number not recognized).", filename);
+            return Optional.empty();
+        }
+        if (format == ImageFormat.WEBP) {
+            log.debug("Skip [{}]: already WebP.", filename);
+            return Optional.empty();
+        }
+        if (setting.getMinFileSizeKb() > 0 && bytes.length < setting.getMinFileSizeKb() * 1024L) {
+            log.debug("Skip [{}]: file size {} bytes below minFileSizeKb={}.", filename, bytes.length,
+                setting.getMinFileSizeKb());
+            return Optional.empty();
+        }
+
+        var image = readImage(bytes, setting);
+        if (image == null) {
+            log.debug("Skip [{}]: failed to decode image or animated image skipped.", filename);
+            return Optional.empty();
+        }
+        image = normalize(image);
+        image = applyOrientation(image, readOrientation(bytes));
+        image = resize(image, setting.getMaxWidth(), setting.getMaxHeight());
+
+        byte[] webp;
+        try {
+            webp = encode(image, setting);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to encode image to WebP", e);
+        }
+        if (webp.length == 0) {
+            log.debug("Skip [{}]: encoded WebP is empty.", filename);
+            return Optional.empty();
+        }
+        if (setting.isKeepOriginalIfLarger() && webp.length >= bytes.length) {
+            log.debug("Skip [{}]: WebP size {} >= original {} bytes, keep original.",
+                filename, webp.length, bytes.length);
+            return Optional.empty();
+        }
+        return Optional.of(new ConvertedImage(webp, webpFilename(filename)));
+    }
+
+    private static BufferedImage readImage(byte[] bytes, WebpSetting setting) {
+        try (ImageInputStream input = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
+            if (input == null) {
+                return null;
+            }
+            Iterator<ImageReader> readers = ImageIO.getImageReaders(input);
+            if (!readers.hasNext()) {
+                return null;
+            }
+            var reader = readers.next();
+            try {
+                reader.setInput(input, false, true);
+                int width = reader.getWidth(0);
+                int height = reader.getHeight(0);
+                if (width <= 0 || height <= 0 || (long) width * height > MAX_PIXELS) {
+                    return null;
+                }
+                if (setting.getAnimatedStrategy() == WebpSetting.AnimatedStrategy.SKIP
+                    && reader.getNumImages(true) > 1) {
+                    return null;
+                }
+                return reader.read(0);
+            } finally {
+                reader.dispose();
+            }
+        } catch (IOException | RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static BufferedImage normalize(BufferedImage source) {
+        int width = source.getWidth();
+        int height = source.getHeight();
+        int type = source.getColorModel().hasAlpha()
+            ? BufferedImage.TYPE_INT_ARGB
+            : BufferedImage.TYPE_INT_RGB;
+        var target = new BufferedImage(width, height, type);
+        var graphics = target.createGraphics();
+        try {
+            graphics.setComposite(AlphaComposite.Src);
+            graphics.drawImage(source, 0, 0, null);
+        } finally {
+            graphics.dispose();
+        }
+        return target;
+    }
+
+    private static BufferedImage resize(BufferedImage source, int maxWidth, int maxHeight) {
+        int width = source.getWidth();
+        int height = source.getHeight();
+        double scale = 1.0;
+        if (maxWidth > 0 && width > maxWidth) {
+            scale = Math.min(scale, (double) maxWidth / width);
+        }
+        if (maxHeight > 0 && height > maxHeight) {
+            scale = Math.min(scale, (double) maxHeight / height);
+        }
+        if (scale >= 1.0) {
+            return source;
+        }
+        int targetWidth = Math.max(1, (int) Math.round(width * scale));
+        int targetHeight = Math.max(1, (int) Math.round(height * scale));
+        var target = new BufferedImage(
+            targetWidth,
+            targetHeight,
+            source.getColorModel().hasAlpha() ? BufferedImage.TYPE_INT_ARGB : BufferedImage.TYPE_INT_RGB
+        );
+        var graphics = target.createGraphics();
+        try {
+            graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+            graphics.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
+            graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            graphics.drawImage(source, 0, 0, targetWidth, targetHeight, null);
+        } finally {
+            graphics.dispose();
+        }
+        return target;
+    }
+
+    private static int readOrientation(byte[] bytes) {
+        try {
+            Metadata metadata = ImageMetadataReader.readMetadata(new ByteArrayInputStream(bytes));
+            var directory = metadata.getFirstDirectoryOfType(ExifIFD0Directory.class);
+            if (directory != null && directory.containsTag(ExifIFD0Directory.TAG_ORIENTATION)) {
+                return directory.getInt(ExifIFD0Directory.TAG_ORIENTATION);
+            }
+        } catch (Exception ignored) {
+            // 没有 EXIF 信息时按正常方向处理
+        }
+        return 1;
+    }
+
+    /**
+     * 按 EXIF Orientation 修正图片方向。
+     */
+    private static BufferedImage applyOrientation(BufferedImage source, int orientation) {
+        if (orientation <= 1 || orientation > 8) {
+            return source;
+        }
+        int width = source.getWidth();
+        int height = source.getHeight();
+        boolean swap = orientation >= 5;
+        int targetWidth = swap ? height : width;
+        int targetHeight = swap ? width : height;
+        var target = new BufferedImage(
+            targetWidth,
+            targetHeight,
+            source.getColorModel().hasAlpha() ? BufferedImage.TYPE_INT_ARGB : BufferedImage.TYPE_INT_RGB
+        );
+        var graphics = target.createGraphics();
+        try {
+            switch (orientation) {
+                case 2 -> {
+                    graphics.translate(width, 0);
+                    graphics.scale(-1, 1);
+                }
+                case 3 -> {
+                    graphics.translate(width, height);
+                    graphics.rotate(Math.PI);
+                }
+                case 4 -> {
+                    graphics.translate(0, height);
+                    graphics.scale(1, -1);
+                }
+                case 5 -> {
+                    graphics.rotate(Math.PI / 2);
+                    graphics.scale(1, -1);
+                }
+                case 6 -> {
+                    graphics.translate(height, 0);
+                    graphics.rotate(Math.PI / 2);
+                }
+                case 7 -> {
+                    graphics.translate(height, 0);
+                    graphics.rotate(Math.PI / 2);
+                    graphics.scale(-1, 1);
+                }
+                case 8 -> {
+                    graphics.translate(0, width);
+                    graphics.rotate(-Math.PI / 2);
+                }
+                default -> {
+                }
+            }
+            graphics.drawImage(source, 0, 0, null);
+        } finally {
+            graphics.dispose();
+        }
+        return target;
+    }
+
+    private static byte[] encode(BufferedImage image, WebpSetting setting) throws IOException {
+        ImageWriter writer = new WebPImageWriterSpi().createWriterInstance(null);
+        try {
+            var param = (WebPWriteParam) writer.getDefaultWriteParam();
+            param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
+            if (setting.isLossless()) {
+                param.setCompressionType(CompressionType.Lossless);
+            } else {
+                param.setCompressionType(CompressionType.Lossy);
+                int quality = Math.max(1, Math.min(100, setting.getQuality()));
+                param.setCompressionQuality(quality / 100f);
+            }
+
+            var output = new ByteArrayOutputStream(estimateSize(image));
+            try (ImageOutputStream imageOutput = ImageIO.createImageOutputStream(output)) {
+                if (imageOutput == null) {
+                    throw new IOException("Unable to create image output stream");
+                }
+                writer.setOutput(imageOutput);
+                writer.write(null, new IIOImage(image, null, null), param);
+            }
+            return output.toByteArray();
+        } finally {
+            writer.dispose();
+        }
+    }
+
+    private static int estimateSize(BufferedImage image) {
+        return Math.max(1024, image.getWidth() * image.getHeight() / 8);
+    }
+
+    private static String webpFilename(String filename) {
+        if (filename == null || filename.isBlank()) {
+            return "image.webp";
+        }
+        int slash = Math.max(filename.lastIndexOf('/'), filename.lastIndexOf('\\'));
+        int dot = filename.lastIndexOf('.');
+        String base;
+        if (dot > slash + 1) {
+            base = filename.substring(0, dot);
+        } else {
+            base = filename;
+        }
+        String candidate = base + ".webp";
+        // Halo 附件名有字节数限制，过长时截断 base 部分
+        if (candidate.getBytes(StandardCharsets.UTF_8).length > MAX_FILENAME_BYTES) {
+            int budget = MAX_FILENAME_BYTES - ".webp".getBytes(StandardCharsets.UTF_8).length;
+            StringBuilder trimmed = new StringBuilder();
+            int used = 0;
+            for (int i = 0; i < base.length() && used < budget; i++) {
+                char c = base.charAt(i);
+                int charBytes = String.valueOf(c).getBytes(StandardCharsets.UTF_8).length;
+                if (used + charBytes > budget) {
+                    break;
+                }
+                trimmed.append(c);
+                used += charBytes;
+            }
+            candidate = trimmed + ".webp";
+        }
+        return candidate;
+    }
+
+    private static String extensionOf(String filename) {
+        if (filename == null) {
+            return null;
+        }
+        int slash = Math.max(filename.lastIndexOf('/'), filename.lastIndexOf('\\'));
+        int dot = filename.lastIndexOf('.');
+        if (dot <= slash + 1 || dot == filename.length() - 1) {
+            return null;
+        }
+        return filename.substring(dot + 1).toLowerCase(Locale.ROOT);
+    }
+
+    private static ImageFormat sniff(byte[] bytes) {
+        if (bytes.length >= 12
+            && bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F'
+            && bytes[8] == 'W' && bytes[9] == 'E' && bytes[10] == 'B' && bytes[11] == 'P') {
+            return ImageFormat.WEBP;
+        }
+        if (bytes.length >= 3
+            && (bytes[0] & 0xFF) == 0xFF
+            && (bytes[1] & 0xFF) == 0xD8
+            && (bytes[2] & 0xFF) == 0xFF) {
+            return ImageFormat.JPEG;
+        }
+        if (bytes.length >= 8
+            && (bytes[0] & 0xFF) == 0x89
+            && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G') {
+            return ImageFormat.PNG;
+        }
+        if (bytes.length >= 6
+            && bytes[0] == 'G' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == '8') {
+            return ImageFormat.GIF;
+        }
+        if (bytes.length >= 2 && bytes[0] == 'B' && bytes[1] == 'M') {
+            return ImageFormat.BMP;
+        }
+        if (bytes.length >= 4
+            && ((bytes[0] == 'I' && bytes[1] == 'I' && bytes[2] == 0x2A && bytes[3] == 0)
+                || (bytes[0] == 'M' && bytes[1] == 'M' && bytes[2] == 0 && bytes[3] == 0x2A))) {
+            return ImageFormat.TIFF;
+        }
+        return null;
+    }
+
+    private enum ImageFormat {
+        JPEG, PNG, GIF, BMP, TIFF, WEBP
+    }
+
+    public record ConvertedImage(byte[] bytes, String filename) {
+    }
+}

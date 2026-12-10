@@ -1,0 +1,13 @@
+.gradle/
+build/
+out/
+workplace/
+.idea/
+*.iml
+.vscode/
+.trae/
+.claude/
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini

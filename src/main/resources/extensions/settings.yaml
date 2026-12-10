@@ -1,0 +1,65 @@
+apiVersion: v1alpha1
+kind: Setting
+metadata:
+  name: plugin-webp-settings
+spec:
+  forms:
+    - group: basic
+      label: 基础设置
+      formSchema:
+        - $formkit: checkbox
+          name: enabled
+          label: 启用图片 WebP 转换
+          help: 开启后，上传的 JPG、PNG、GIF、BMP、TIFF 图片会自动转换为 WebP 后再保存。
+          value: true
+        - $formkit: checkbox
+          name: lossless
+          label: 无损压缩
+          help: 开启后会忽略质量设置，输出无损 WebP，文件体积通常更大。
+          value: false
+        - $formkit: number
+          name: quality
+          label: 有损压缩质量
+          help: 1-100，数值越高画质越好、体积越大。仅在关闭无损压缩时生效。
+          value: 82
+          min: 1
+          max: 100
+        - $formkit: select
+          name: animatedStrategy
+          label: 动图处理策略
+          help: WebP 编码器不支持动画，GIF 等动图只能跳过或取首帧转静态 WebP。
+          value: SKIP
+          options:
+            - value: SKIP
+              label: 跳过（保留原动图）
+            - value: FIRST_FRAME
+              label: 取首帧（丢失动画）
+        - $formkit: number
+          name: maxWidth
+          label: 最大宽度
+          help: 超过该宽度时等比缩小，0 表示不限制。
+          value: 0
+          min: 0
+        - $formkit: number
+          name: maxHeight
+          label: 最大高度
+          help: 超过该高度时等比缩小，0 表示不限制。
+          value: 0
+          min: 0
+        - $formkit: number
+          name: minFileSizeKb
+          label: 最小处理体积（KB）
+          help: 小于该体积的图片不转换，0 表示不限制。
+          value: 0
+          min: 0
+        - $formkit: number
+          name: maxFileSizeMb
+          label: 最大处理体积（MB）
+          help: 大于该体积的图片不转换，直接保存原图，避免内存溢出。0 表示不限制。
+          value: 50
+          min: 0
+        - $formkit: checkbox
+          name: keepOriginalIfLarger
+          label: 转换后更大时保留原图
+          help: 如果 WebP 体积不小于原图，则继续上传原图。
+          value: true

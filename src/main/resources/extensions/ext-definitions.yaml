@@ -1,0 +1,9 @@
+apiVersion: plugin.halo.run/v1alpha1
+kind: ExtensionDefinition
+metadata:
+  name: plugin-webp-attachment-handler
+spec:
+  className: io.github.gugumeng727.webp.WebpAttachmentHandler
+  extensionPointName: attachment-handler
+  displayName: "WebP 图片上传转换"
+  description: "在附件交给存储策略保存之前，将图片转换为 WebP 格式"

@@ -1,0 +1,55 @@
+plugins {
+    id 'java'
+    id 'run.halo.plugin.devtools' version '0.6.2'
+}
+
+group = 'io.github.gugumeng727.webp'
+version = '1.0.0'
+
+repositories {
+    mavenCentral()
+    maven {
+        name = 'Central Portal Snapshots'
+        url = 'https://central.sonatype.com/repository/maven-snapshots/'
+        content {
+            includeGroupAndSubgroups('run.halo')
+        }
+    }
+}
+
+dependencies {
+    implementation platform('run.halo.tools.platform:plugin:2.22.11')
+    compileOnly 'run.halo.app:api'
+
+    // WebP 编解码（内置各平台原生库）
+    implementation 'com.github.usefulness:webp-imageio:0.11.0'
+    // 读取 EXIF Orientation，修正手机照片方向
+    implementation 'com.drewnoakes:metadata-extractor:2.19.0'
+
+    // Micrometer 由 Halo 运行时提供（Spring Boot Actuator），仅编译期依赖
+    compileOnly 'io.micrometer:micrometer-core'
+
+    testImplementation 'run.halo.app:api'
+    testImplementation 'org.springframework.boot:spring-boot-starter-test'
+    testImplementation 'io.micrometer:micrometer-core'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.release = 21
+}
+
+test {
+    useJUnitPlatform()
+}
+
+halo {
+    version = '2.22.11'
+}
