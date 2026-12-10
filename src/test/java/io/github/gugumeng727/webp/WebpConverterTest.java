@@ -12,9 +12,11 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
 import javax.imageio.ImageTypeSpecifier;
 import javax.imageio.ImageWriteParam;
 import javax.imageio.ImageWriter;
+import javax.imageio.spi.ImageReaderSpi;
 import javax.imageio.metadata.IIOMetadata;
 import javax.imageio.metadata.IIOMetadataNode;
 import javax.imageio.stream.ImageOutputStream;
@@ -67,6 +69,36 @@ class WebpConverterTest {
     void shouldSkipNonImageContent() {
         var result = new WebpConverter().convert(new byte[] {1, 2, 3, 4}, "note.txt", WebpSetting.defaults());
         assertTrue(result.isEmpty());
+    }
+
+    @Test
+    void convertShouldNotInvokeCanDecodeInputOfRegisteredSpis() throws Exception {
+        // 回归测试：注册一个 canDecodeInput 被调用即抛错的 SPI，模拟运行环境中其他 SPI 异常。
+        // 转换按格式名精确匹配 Reader，不应回调任何 SPI 的 canDecodeInput。
+        var explodingSpi = new ImageReaderSpi("test", "1.0", new String[] {"exploding"}, null, null,
+            "test.Reader", new Class<?>[] {javax.imageio.stream.ImageInputStream.class}, null,
+            false, null, null, null, null, false, null, null, null, null) {
+            @Override
+            public boolean canDecodeInput(Object source) {
+                throw new AssertionError("canDecodeInput must not be invoked");
+            }
+
+            @Override
+            public ImageReader createReaderInstance(Object extension) {
+                throw new UnsupportedOperationException();
+            }
+        };
+        var registry = javax.imageio.spi.IIORegistry.getDefaultInstance();
+        registry.registerServiceProvider(explodingSpi);
+        try {
+            var setting = WebpSetting.defaults();
+            setting.setKeepOriginalIfLarger(false);
+            var result = new WebpConverter().convert(toPng(new BufferedImage(32, 32, BufferedImage.TYPE_INT_RGB)),
+                "photo.png", setting);
+            assertTrue(result.isPresent());
+        } finally {
+            registry.deregisterServiceProvider(explodingSpi);
+        }
     }
 
     @Test

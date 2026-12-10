@@ -106,7 +106,7 @@ public class WebpConverter {
             return Optional.empty();
         }
 
-        var image = readImage(bytes, setting);
+        var image = readImage(bytes, format, setting);
         if (image == null) {
             log.debug("Skip [{}]: failed to decode image or animated image skipped.", filename);
             return Optional.empty();
@@ -133,12 +133,14 @@ public class WebpConverter {
         return Optional.of(new ConvertedImage(webp, webpFilename(filename)));
     }
 
-    private static BufferedImage readImage(byte[] bytes, WebpSetting setting) {
+    private static BufferedImage readImage(byte[] bytes, ImageFormat format, WebpSetting setting) {
         try (ImageInputStream input = ImageIO.createImageInputStream(new ByteArrayInputStream(bytes))) {
             if (input == null) {
                 return null;
             }
-            Iterator<ImageReader> readers = ImageIO.getImageReaders(input);
+            // 按格式名精确匹配 Reader，不用 ImageIO.getImageReaders(input)：
+            // 后者会回调所有已注册 SPI 的 canDecodeInput，其他插件注册的 SPI 异常会波及本插件。
+            Iterator<ImageReader> readers = ImageIO.getImageReadersByFormatName(format.formatName);
             if (!readers.hasNext()) {
                 return null;
             }
@@ -392,7 +394,13 @@ public class WebpConverter {
     }
 
     private enum ImageFormat {
-        JPEG, PNG, GIF, BMP, TIFF, WEBP
+        JPEG("jpeg"), PNG("png"), GIF("gif"), BMP("bmp"), TIFF("tiff"), WEBP("webp");
+
+        private final String formatName;
+
+        ImageFormat(String formatName) {
+            this.formatName = formatName;
+        }
     }
 
     public record ConvertedImage(byte[] bytes, String filename) {
