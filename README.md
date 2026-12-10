@@ -21,7 +21,7 @@ Halo 插件：上传图片时自动转换为 WebP 后再写入存储策略。
 
 ## 安装
 
-在 Releases 下载 `plugin-webp-x.x.x.jar`，后台「插件 → 安装」上传启用即可，无需其他依赖。
+在 [Releases](https://github.com/Gugumeng727/plugin-webp/releases) 下载最新版 jar，后台「插件 → 安装」上传启用即可，无需其他依赖。
 
 ## 配置
 
@@ -46,7 +46,7 @@ Halo 插件：上传图片时自动转换为 WebP 后再写入存储策略。
 
 ## 已知限制
 
-- Halo 内置缩略图服务对 WebP 的支持取决于核心的 ImageIO 能力。插件启动时已把 WebP Reader/Writer SPI 注册进全局 IIORegistry；仍不支持时，缩略图回退为原图链接，不影响显示。
+- Halo 内置缩略图服务不支持 WebP 解码，WebP 附件没有独立缩略图文件，缩略图链接回退为原图，前台显示不受影响。
 - 建议在 Halo 侧配置 multipart 上传大小上限，与本插件的 maxFileSizeMb 配合，防止无 Content-Length 的超大上传占用内存。
 
 ## 构建

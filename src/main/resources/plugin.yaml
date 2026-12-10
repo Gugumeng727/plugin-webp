@@ -7,7 +7,7 @@ spec:
   author:
     name: Gugumeng727
     website: https://github.com/Gugumeng727
-  logo: logo.svg
+  logo: https://cdn.jsdelivr.net/gh/Gugumeng727/plugin-webp@main/src/main/resources/logo.svg
   displayName: "WebP 图片转换"
   homepage: https://github.com/Gugumeng727/plugin-webp
   repo: https://github.com/Gugumeng727/plugin-webp
