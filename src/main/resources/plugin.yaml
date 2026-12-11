@@ -3,7 +3,7 @@ kind: Plugin
 metadata:
   name: plugin-webp
 spec:
-  requires: ">=2.22.0"
+  requires: ">=2.22.11"
   author:
     name: Gugumeng727
     website: https://github.com/Gugumeng727
