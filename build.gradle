@@ -53,3 +53,58 @@ test {
 halo {
     version = '2.22.11'
 }
+
+// ---------------------------------------------------------------------------
+// 制品许可证归档
+//
+// Halo 插件的 jar 会把运行时依赖展开到根目录，依赖自带的 LICENSE/NOTICE
+// 会与本项目声明的 GPL-3.0 同名并互相覆盖（webp-imageio 的 Apache-2.0
+// 曾覆盖根目录 LICENSE）。这里统一处理：
+//   1. 排除所有依赖自带的许可证文件；
+//   2. 在根目录写入本项目 GPL-3.0 许可证；
+//   3. 将每个运行时依赖的许可证与 NOTICE 归档到 META-INF/licenses/<坐标>/。
+// ---------------------------------------------------------------------------
+
+// 中转目录：先按依赖坐标收集许可证，避免与根目录 LICENSE 同名而被 exclude 连带排除
+def collectedLicenses = layout.buildDirectory.dir('licenses')
+def collectLicenses = tasks.register('collectDependencyLicenses', Sync) {
+    into collectedLicenses
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    includeEmptyDirs = false
+}
+
+afterEvaluate {
+    configurations.runtimeClasspath.resolvedConfiguration.resolvedArtifacts.each { artifact ->
+        def id = artifact.moduleVersion.id
+        def coordinates = "${id.group}-${id.name}-${id.version}"
+        collectLicenses.configure {
+            from(zipTree(artifact.file)) {
+                include 'LICENSE*', 'NOTICE*', 'META-INF/LICENSE*', 'META-INF/NOTICE*'
+                // 用 eachFile 直接写入带坐标的路径，into 会被 eachFile 覆盖
+                eachFile { details -> details.path = "${coordinates}/${details.name}" }
+                includeEmptyDirs = false
+            }
+        }
+    }
+}
+
+tasks.named('jar', Jar) {
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    dependsOn collectLicenses
+
+    // 依赖展开后带来的许可证文件，与本项目许可证同名冲突，先排除
+    exclude 'LICENSE', 'LICENSE.txt', 'LICENSE.md',
+        'NOTICE', 'NOTICE.txt', 'NOTICE.md',
+        'META-INF/LICENSE', 'META-INF/LICENSE.txt', 'META-INF/LICENSE.md',
+        'META-INF/NOTICE', 'META-INF/NOTICE.txt', 'META-INF/NOTICE.md'
+
+    // 本项目 GPL-3.0 许可证放在制品根目录（源文件用不同名字，避免被上面的规则排除）
+    from('gradle/licenses/GPL-3.0.txt') {
+        rename { 'LICENSE' }
+    }
+
+    // 第三方依赖的许可证与 NOTICE 统一归档，路径不匹配上面的 exclude 规则
+    from(collectedLicenses) {
+        into 'META-INF/licenses'
+    }
+}

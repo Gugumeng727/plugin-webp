@@ -9,6 +9,7 @@ import com.luciad.imageio.webp.WebPWriteParam;
 import java.awt.AlphaComposite;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
+import java.awt.geom.AffineTransform;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -229,6 +230,13 @@ public class WebpConverter {
 
     /**
      * 按 EXIF Orientation 修正图片方向。
+     *
+     * <p>方向定义：1 正常、2 水平镜像、3 旋转 180°、4 垂直镜像、
+     * 5 主对角线翻转、6 顺时针旋转 90°、7 副对角线翻转、8 逆时针旋转 90°。
+     *
+     * <p>这里用源图左上、右上、左下三个角在目标图中的落点构造仿射变换，
+     * 而不是手工拼接 rotate/scale。手工拼接时方向 5、7 的平移量容易算错，
+     * 会把整幅图画到画布之外，输出一张全黑图。
      */
     private static BufferedImage applyOrientation(BufferedImage source, int orientation) {
         if (orientation <= 1 || orientation > 8) {
@@ -239,6 +247,79 @@ public class WebpConverter {
         boolean swap = orientation >= 5;
         int targetWidth = swap ? height : width;
         int targetHeight = swap ? width : height;
+
+        // 源图 (0,0)、(width,0)、(0,height) 三点在目标图中的坐标
+        double p0x;
+        double p0y;
+        double p1x;
+        double p1y;
+        double p2x;
+        double p2y;
+        switch (orientation) {
+            case 2 -> {
+                p0x = width;
+                p0y = 0;
+                p1x = 0;
+                p1y = 0;
+                p2x = width;
+                p2y = height;
+            }
+            case 3 -> {
+                p0x = width;
+                p0y = height;
+                p1x = 0;
+                p1y = height;
+                p2x = width;
+                p2y = 0;
+            }
+            case 4 -> {
+                p0x = 0;
+                p0y = height;
+                p1x = width;
+                p1y = height;
+                p2x = 0;
+                p2y = 0;
+            }
+            case 5 -> {
+                p0x = 0;
+                p0y = 0;
+                p1x = 0;
+                p1y = width;
+                p2x = height;
+                p2y = 0;
+            }
+            case 6 -> {
+                p0x = height;
+                p0y = 0;
+                p1x = height;
+                p1y = width;
+                p2x = 0;
+                p2y = 0;
+            }
+            case 7 -> {
+                p0x = height;
+                p0y = width;
+                p1x = height;
+                p1y = 0;
+                p2x = 0;
+                p2y = width;
+            }
+            case 8 -> {
+                p0x = 0;
+                p0y = width;
+                p1x = 0;
+                p1y = 0;
+                p2x = height;
+                p2y = width;
+            }
+            default -> throw new IllegalArgumentException("Unsupported EXIF orientation: " + orientation);
+        }
+        var transform = new AffineTransform(
+            (p1x - p0x) / width, (p1y - p0y) / width,
+            (p2x - p0x) / height, (p2y - p0y) / height,
+            p0x, p0y
+        );
+
         var target = new BufferedImage(
             targetWidth,
             targetHeight,
@@ -246,39 +327,8 @@ public class WebpConverter {
         );
         var graphics = target.createGraphics();
         try {
-            switch (orientation) {
-                case 2 -> {
-                    graphics.translate(width, 0);
-                    graphics.scale(-1, 1);
-                }
-                case 3 -> {
-                    graphics.translate(width, height);
-                    graphics.rotate(Math.PI);
-                }
-                case 4 -> {
-                    graphics.translate(0, height);
-                    graphics.scale(1, -1);
-                }
-                case 5 -> {
-                    graphics.rotate(Math.PI / 2);
-                    graphics.scale(1, -1);
-                }
-                case 6 -> {
-                    graphics.translate(height, 0);
-                    graphics.rotate(Math.PI / 2);
-                }
-                case 7 -> {
-                    graphics.translate(height, 0);
-                    graphics.rotate(Math.PI / 2);
-                    graphics.scale(-1, 1);
-                }
-                case 8 -> {
-                    graphics.translate(0, width);
-                    graphics.rotate(-Math.PI / 2);
-                }
-                default -> {
-                }
-            }
+            graphics.setComposite(AlphaComposite.Src);
+            graphics.setTransform(transform);
             graphics.drawImage(source, 0, 0, null);
         } finally {
             graphics.dispose();

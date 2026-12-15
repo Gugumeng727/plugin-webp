@@ -226,6 +226,129 @@ class WebpConverterTest {
         assertEquals(80, decoded.getHeight());
     }
 
+    @Test
+    void shouldApplyAllExifOrientations() throws Exception {
+        // 覆盖 2-8 全部方向：验证输出尺寸、四个象限的落点以及结果不能是整幅黑图。
+        int width = 64;
+        int height = 32;
+
+        for (int orientation = 2; orientation <= 8; orientation++) {
+            var jpeg = toJpegWithOrientation(createQuadrantImage(width, height), orientation);
+
+            var setting = WebpSetting.defaults();
+            setting.setKeepOriginalIfLarger(false);
+            // 无损编码，避免有损压缩影响颜色断言
+            setting.setLossless(true);
+
+            var result = new WebpConverter().convert(jpeg, "o" + orientation + ".jpg", setting);
+            assertTrue(result.isPresent(), "orientation " + orientation + " 应当被转换");
+
+            var decoded = ImageIO.read(new ByteArrayInputStream(result.get().bytes()));
+            boolean swap = orientation >= 5;
+            assertEquals(swap ? height : width, decoded.getWidth(), "orientation " + orientation + " 宽度");
+            assertEquals(swap ? width : height, decoded.getHeight(), "orientation " + orientation + " 高度");
+
+            assertNotBlank(decoded, orientation);
+
+            assertQuadrantColor(decoded, orientation, width, height, width / 4, height / 4, Color.RED);
+            assertQuadrantColor(decoded, orientation, width, height, width * 3 / 4, height / 4, Color.GREEN);
+            assertQuadrantColor(decoded, orientation, width, height, width / 4, height * 3 / 4, Color.BLUE);
+            assertQuadrantColor(decoded, orientation, width, height, width * 3 / 4, height * 3 / 4, Color.WHITE);
+        }
+    }
+
+    /**
+     * 构造四象限纯色图：左上红、右上绿、左下蓝、右下白。
+     */
+    private static BufferedImage createQuadrantImage(int width, int height) {
+        var image = new BufferedImage(width, height, BufferedImage.TYPE_INT_RGB);
+        var graphics = image.createGraphics();
+        int halfWidth = width / 2;
+        int halfHeight = height / 2;
+        graphics.setColor(Color.RED);
+        graphics.fillRect(0, 0, halfWidth, halfHeight);
+        graphics.setColor(Color.GREEN);
+        graphics.fillRect(halfWidth, 0, width - halfWidth, halfHeight);
+        graphics.setColor(Color.BLUE);
+        graphics.fillRect(0, halfHeight, halfWidth, height - halfHeight);
+        graphics.setColor(Color.WHITE);
+        graphics.fillRect(halfWidth, halfHeight, width - halfWidth, height - halfHeight);
+        graphics.dispose();
+        return image;
+    }
+
+    /**
+     * 断言源图某点在方向修正后的目标位置上的颜色符合预期。
+     */
+    private static void assertQuadrantColor(BufferedImage image, int orientation, int sourceWidth, int sourceHeight,
+        int sourceX, int sourceY, Color expected) {
+        int[] target = mapSourceToTarget(orientation, sourceX, sourceY, sourceWidth, sourceHeight);
+        var actual = averageColor(image, target[0], target[1]);
+        double distance = Math.sqrt(
+            Math.pow(actual.getRed() - expected.getRed(), 2)
+                + Math.pow(actual.getGreen() - expected.getGreen(), 2)
+                + Math.pow(actual.getBlue() - expected.getBlue(), 2));
+        assertTrue(distance < 90, "orientation " + orientation + " 在 (" + target[0] + "," + target[1]
+            + ") 期望接近 " + expected + "，实际 " + actual);
+    }
+
+    /**
+     * 断言图像不是整幅纯黑。方向变换把内容画到画布外时，输出会是一张全黑图。
+     */
+    private static void assertNotBlank(BufferedImage image, int orientation) {
+        long bright = 0;
+        long total = (long) image.getWidth() * image.getHeight();
+        for (int y = 0; y < image.getHeight(); y++) {
+            for (int x = 0; x < image.getWidth(); x++) {
+                var color = new Color(image.getRGB(x, y));
+                if (color.getRed() + color.getGreen() + color.getBlue() > 30) {
+                    bright++;
+                }
+            }
+        }
+        assertTrue(bright * 100 / total > 50,
+            "orientation " + orientation + " 的输出大部分像素为黑色，方向变换可能越界");
+    }
+
+    /**
+     * 按 EXIF 规范把源图坐标映射到方向修正后的目标坐标。
+     * 与生产代码独立实现，用作测试基准。
+     */
+    private static int[] mapSourceToTarget(int orientation, int x, int y, int width, int height) {
+        return switch (orientation) {
+            case 2 -> new int[] {width - x, y};
+            case 3 -> new int[] {width - x, height - y};
+            case 4 -> new int[] {x, height - y};
+            case 5 -> new int[] {y, x};
+            case 6 -> new int[] {height - y, x};
+            case 7 -> new int[] {height - y, width - x};
+            case 8 -> new int[] {y, width - x};
+            default -> new int[] {x, y};
+        };
+    }
+
+    /**
+     * 取指定点周围 3x3 区域的平均颜色，减少边缘压缩噪声影响。
+     */
+    private static Color averageColor(BufferedImage image, int centerX, int centerY) {
+        int red = 0;
+        int green = 0;
+        int blue = 0;
+        int count = 0;
+        for (int dy = -1; dy <= 1; dy++) {
+            for (int dx = -1; dx <= 1; dx++) {
+                int x = Math.min(Math.max(centerX + dx, 0), image.getWidth() - 1);
+                int y = Math.min(Math.max(centerY + dy, 0), image.getHeight() - 1);
+                var color = new Color(image.getRGB(x, y));
+                red += color.getRed();
+                green += color.getGreen();
+                blue += color.getBlue();
+                count++;
+            }
+        }
+        return new Color(red / count, green / count, blue / count);
+    }
+
     private static byte[] toPng(BufferedImage image) throws Exception {
         var out = new ByteArrayOutputStream();
         ImageIO.write(image, "png", out);
